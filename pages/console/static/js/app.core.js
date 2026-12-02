@@ -92,11 +92,12 @@ function updateNavState(pageName) {
 // 面包屑英文名与页码：与 index.html 各页 .page-head 的编号一致。
 const PAGE_EN = {
     welcome: 'OVERVIEW', hotspot: 'SIGNALS', comment: 'MONITOR', config: 'CONFIG', analysis: 'ANALYSIS',
-    'self-diagnosis': 'DIAGNOSIS', lottery: 'LOTTERY', logs: 'LOGS', usage: 'NOTICE'
+    'self-diagnosis': 'DIAGNOSIS', lottery: 'LOTTERY', logs: 'LOGS', usage: 'NOTICE',
+    'video-analysis': 'VIDEO_LAB', 'creator-lab': 'CREATOR_LAB'
 };
 const PAGE_NO = {
     welcome: '00', hotspot: '01', comment: '02', config: '03', analysis: '04',
-    'self-diagnosis': '05', lottery: '06', logs: '07', usage: '08'
+    'self-diagnosis': '05', lottery: '06', 'video-analysis': '07', 'creator-lab': '08', logs: '09', usage: '10'
 };
 
 // 激活块与导航项同处 .nav-menu（定位上下文），CSS 中激活块为 top:0，只需平移到激活项的 offsetTop。
@@ -110,7 +111,7 @@ function moveNavIndicator() {
     bar.style.transform = `translateY(${active.offsetTop}px)`;
 }
 
-// 顶部细条：面包屑写当前页英文名，页码写 00–08；未知页回退为空 / 00。
+// 顶部细条：面包屑写当前页英文名，页码写 00–09；未知页回退为空 / 00。
 function updateTopbarCrumb(pageName) {
     if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
     const crumb = document.getElementById('crumb-current');
@@ -154,13 +155,30 @@ document.querySelectorAll('.nav-item').forEach(item => {
 async function apiRequest(url, options = {}, showError = true) {
     let responseStatus = 0;
     try {
-        const response = await fetch(`${API_BASE}${url}`, {
-            headers: {
-                'Content-Type': 'application/json',
-                ...options.headers
-            },
-            ...options
-        });
+        // 默认带 JSON 头，调用方显式传入的头优先覆盖。
+        // 顺序很关键：合并后的 headers 必须放在 {...options} 之后，否则调用方一传
+        // headers 就会把默认头整体覆盖掉；字符串 body 没有 Content-Type 时浏览器
+        // 会补 text/plain，FastAPI 的 pydantic body 直接 422——「01 正确排名」的
+        // 候选发现 / 发起任务两个写接口就是这么坏的。
+        // 键统一小写后再合并：调用方写 content-type 也能覆盖默认值，不会拼成两个值；
+        // 同时兼容 HeadersInit 的三种形态（Headers 实例 / 二维数组 / 普通对象），
+        // 且不依赖全局 Headers，老环境与测试沙箱里也能跑。
+        // FormData 的 Content-Type（含 boundary）必须由浏览器自己生成，不能预设。
+        const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+        const mergedHeaders = {};
+        const setHeader = (key, value) => { mergedHeaders[String(key).toLowerCase()] = value; };
+        if (!isFormData) setHeader('Content-Type', 'application/json');
+        const extraHeaders = options.headers;
+        if (extraHeaders) {
+            if (Array.isArray(extraHeaders)) {
+                extraHeaders.forEach(pair => setHeader(pair[0], pair[1]));
+            } else if (typeof extraHeaders.forEach === 'function') {
+                extraHeaders.forEach((value, key) => setHeader(key, value));
+            } else {
+                Object.keys(extraHeaders).forEach(key => setHeader(key, extraHeaders[key]));
+            }
+        }
+        const response = await fetch(`${API_BASE}${url}`, Object.assign({}, options, { headers: mergedHeaders }));
         responseStatus = response.status;
         
         if (!response.ok) {
@@ -314,6 +332,30 @@ function escapeHtml(value) {
 // 内联事件处理器参数：先 JSON 编码成 JS 字符串字面量，再做 HTML 属性转义。
 // 浏览器先解实体再解析 JS，单靠 escapeHtml 无法阻止跳出 JS 字符串。
 function jsArg(value) { return escapeHtml(JSON.stringify(String(value ?? ''))); }
+
+// 视频输入识别：口径与 bilibili/link.py 一致，改规则时两边同步。
+// 第 1 组 = b23.tv 短链（第 2 组为路径），第 3 组 = 文本中独立出现的 BV 号。
+// 左边界用「行首或非指定字符」的分组代替后行断言 (?<!…)：Safari 16.4 以前不支持后行断言，
+// 正则字面量解析失败会让整份 app.core.js 加载不了。边界字符只被消费、不进入捕获组。
+// 短链前不能紧挨字母数字、域名/路径符号和 query 的 = ? & %，
+// 否则 ?share_from=b23.tv/xxx 这类分享来源参数会被当成短链。
+const VIDEO_INPUT_PATTERN = /(?:^|[^0-9A-Za-z.\-_/=?&%])((?:https?:\/\/)?(?:b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+))|(?:^|[^0-9A-Za-z])(BV[0-9A-Za-z]{10})(?![0-9A-Za-z])/i;
+
+/**
+ * 从用户输入里取出 BV 号：纯 BV 号、浏览器地址栏的视频链接、带 BV 号的分享文字都能认。
+ * b23.tv 短链要联网才知道指向哪个视频，暂不支持（``b23.tv/BV…`` 这种直接带 BV 号的除外）。
+ * @param {string} value 用户输入。
+ * @returns {{bvid: string, error: string}} 认出时 error 为空；输入为空时两者都为空，由调用方提示必填。
+ */
+function parseVideoInput(value) {
+    const text = String(value ?? '').trim();
+    if (!text) return { bvid: '', error: '' };
+    const match = VIDEO_INPUT_PATTERN.exec(text);
+    if (!match) return { bvid: '', error: '没有识别到 BV 号，请填写 BV 号或视频链接' };
+    if (match[3]) return { bvid: match[3], error: '' };
+    if (/^BV[0-9A-Za-z]{10}$/i.test(match[2])) return { bvid: match[2], error: '' };
+    return { bvid: '', error: '暂不支持 b23.tv 短链，请在浏览器打开后复制地址栏里的链接，或直接填 BV 号' };
+}
 
 // 接口列表字段归一：数组原样返回，null/undefined/对象/字符串等一律视为空列表，避免渲染时抛错。
 function asArray(value) {

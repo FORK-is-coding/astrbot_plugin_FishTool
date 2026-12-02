@@ -80,9 +80,9 @@
 
     async function apiWrite(path, method, body) {
         const headers = await writeHeaders();
-        // 必须显式带 Content-Type：app.core.js 的 apiRequest 在 headers 之后展开 ...options，
-        // options.headers 会整体覆盖其默认的 {'Content-Type':'application/json'}，
-        // 只传 {X-Local-Token} 会让 fetch 用 text/plain，FastAPI 不按 JSON 解析 → 422。
+        // 显式带 Content-Type 属保险写法：apiRequest 自己会补默认的
+        // {'Content-Type':'application/json'}（#143 修好了「传 headers 就整体覆盖默认头」
+        // 的老 bug）；这里再带一次只是为了不依赖上游默认值。
         return apiRequest(`${API_PREFIX}${path}`, {
             method,
             headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
@@ -1298,12 +1298,18 @@
     // 独立 BV 选择：历史数据 / 刷新后也有入口，不依赖本次采集。
     function onLoadClick() {
         const input = el('semantic-bvid');
-        const bvid = input ? input.value.trim() : '';
-        if (!bvid) {
+        const raw = input ? input.value.trim() : '';
+        if (!raw) {
             showAppAlert('请输入要分析的视频 BV 号');
             return;
         }
-        selectBvid(bvid);
+        // 允许粘贴视频链接，取出其中的 BV 号。
+        const video = parseVideoInput(raw);
+        if (video.error) {
+            showAppAlert(video.error);
+            return;
+        }
+        selectBvid(video.bvid);
     }
 
     function init() {
